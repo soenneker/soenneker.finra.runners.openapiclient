@@ -165,6 +165,66 @@ internal sealed class DatasetCatalog
         return type is "string" or "boolean" or "integer" or "number" or "object" ? Type(type) : new JsonObject();
     }
 
+    internal void AddEvent(IElement section)
+    {
+        Match endpoint = Regex.Match(Text(section), @"https://api\.finra\.org(/notifications/group/[\w-]+/event-type/([\w-]+))", RegexOptions.IgnoreCase);
+        if (!endpoint.Success)
+            throw new InvalidDataException("Missing event request for " + section.Id);
+        string model = endpoint.Groups[2].Value + "Notification";
+        JsonNode? item = ResponseSample(section) is JsonArray rows ? rows.FirstOrDefault() : null;
+        _schemas[model] = item is JsonObject ? Infer(item, 0) : Model(new()
+        {
+            ["notificationId"] = Type("string"), ["eventType"] = Type("string"), ["eventDateTime"] = Type("string"), ["details"] = Type("object")
+        });
+        _paths[endpoint.Groups[1].Value] = new JsonObject
+        {
+            ["get"] = Operation("List" + model, ArrayOf(Ref(model)), new JsonArray(
+                Parameter("startDateTime", "query", Type("string")), Parameter("endDateTime", "query", Type("string"))))
+        };
+    }
+
+    internal void AddFiling(IElement section, JsonObject? source)
+    {
+        string text = Text(section);
+        Match example = Regex.Match(text, @"https://api\.finra\.org(/v\d+/submissions/filings/[\w-]+/([\w-]+))", RegexOptions.IgnoreCase);
+        if (!example.Success || source == null)
+            throw new InvalidDataException("Incomplete submission reference " + section.Id);
+        string request = example.Groups[2].Value.Replace("-", "") + "SubmissionRequest";
+        JsonObject body = ConvertSchema(source, source, 0);
+        if (body["properties"]?["filing"]?["properties"] is JsonObject filing)
+        {
+            if (filing.ContainsKey("metadata"))
+                filing["metadata"] = Model(new()
+                {
+                    ["filingStatus"] = Type("string"), ["filingType"] = Type("string"),
+                    ["individualCrdNumber"] = Type("integer"), ["dateOfBirth"] = Type("string")
+                });
+            if (filing.ContainsKey("operations"))
+                filing["operations"] = ArrayOf(Model(new() { ["op"] = Type("string"), ["path"] = Type("string"), ["value"] = new JsonObject() }));
+        }
+        _schemas[request] = body;
+        _schemas["SubmissionResult"] ??= Model(new()
+        {
+            ["id"] = Type("string"), ["group"] = Type("string"), ["name"] = Type("string"), ["filing"] = Type("object"),
+            ["resultStatus"] = Type("string"), ["errors"] = ArrayOf(Type("object"))
+        });
+        var methods = Regex.Matches(text, @"(?i)\b(GET|POST|PUT|PATCH|DELETE)\s+/?v\d+/submissions/filings/\{group\}/\{name\}");
+        if (methods.Count == 0)
+            throw new InvalidDataException("Missing submission methods for " + section.Id);
+        foreach (string verb in methods.Select(m => m.Groups[1].Value.ToLowerInvariant()).Distinct())
+        {
+            bool byId = verb != "post";
+            string path = example.Groups[1].Value + (byId ? "/{id}" : "");
+            var parameters = new JsonArray();
+            if (byId)
+                parameters.Add((JsonNode)Parameter("id", "path", Type("string")));
+            var op = Operation(verb + request, Ref("SubmissionResult"), parameters, verb is "get" or "delete" ? null : Ref(request));
+            if (verb != "get")
+                op["responses"]!["202"] = new JsonObject { ["description"] = "Accepted" };
+            (_paths[path] ??= new JsonObject())[verb] = op;
+        }
+    }
+
     internal JsonObject Build()
     {
         if (_paths.Count == 0)
@@ -197,5 +257,7 @@ internal sealed class DatasetCatalog
         return spec;
     }
 }
+
+
 
 

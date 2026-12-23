@@ -34,7 +34,7 @@ internal sealed class ReferenceSource(ILogger<ReferenceSource> logger, IConfigur
         var parser = await angleSharpParser.Get(token);
         using var html = await parser.ParseDocumentAsync(await Get(uri, token), token);
         var catalog = new DatasetCatalog();
-        var sections = html.QuerySelectorAll("[id^='query_api'][class*='dataset']");
+        var sections = html.QuerySelectorAll("[id^='query_api'][class*='dataset'],[id^='notification_api'][class*='dataset'],[id^='submission_api'][class*='dataset']");
         if (sections.Length == 0)
             throw new InvalidDataException("Missing Query API documentation.");
 
@@ -43,6 +43,11 @@ internal sealed class ReferenceSource(ILogger<ReferenceSource> logger, IConfigur
             if (section.QuerySelector("table") == null)
                 continue;
 
+            if (section.Id?.StartsWith("notification_api", StringComparison.Ordinal) == true)
+            {
+                catalog.AddEvent(section);
+                continue;
+            }
             JsonObject? schema = null;
             foreach (var link in section.QuerySelectorAll("a[href]"))
             {
@@ -65,7 +70,10 @@ internal sealed class ReferenceSource(ILogger<ReferenceSource> logger, IConfigur
                     logger.LogWarning("Schema unavailable at {Target}, trying documentation examples", target);
                 }
             }
-            catalog.Add(section, schema);
+            if (section.Id?.StartsWith("submission_api", StringComparison.Ordinal) == true)
+                catalog.AddFiling(section, schema);
+            else
+                catalog.Add(section, schema);
         }
         return catalog.Build();
     }
@@ -98,6 +106,8 @@ internal sealed class ReferenceSource(ILogger<ReferenceSource> logger, IConfigur
         }
     }
 }
+
+
 
 
 
